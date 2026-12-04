@@ -39,21 +39,15 @@ setup(
     packages=find_packages(where="src"),
     package_data={"retailid": ["py.typed"]},
     python_requires=">=3.9",
-    # No required runtime dependencies: QR encode/decode uses only the standard
-    # library. The Retail ID API client (retailid.api) needs requests, which is
-    # imported lazily and installed with the "api" extra.
+    # No runtime dependencies: QR encode/decode and the Retail ID API client
+    # (retailid.api, built on urllib.request) use only the standard library.
     install_requires=[],
     extras_require={
-        "api": [
-            "requests>=2.31,<3",
-        ],
         "dev": [
-            "requests>=2.31,<3",
             "pytest>=7.0",
             "pytest-cov>=4.0",
             "mypy>=1.0",
             "ruff>=0.1",
-            "types-requests>=2.31",
         ],
     },
 )

@@ -60,7 +60,7 @@ export function encodePathSegment(segment: string): string {
  * @internal Builds `?licenseNumber=...&...`. `licenseNumber` comes first; a
  * `licenseNumber` key in `params` overrides it (Python order). `null` and
  * `undefined` values are omitted. Booleans serialize as `true`/`false`
- * (Python's `requests` sends `True`/`False`; documented divergence).
+ * (the Python client sends `True`/`False`; documented divergence).
  */
 export function buildQuery(
   licenseNumber: string | undefined,

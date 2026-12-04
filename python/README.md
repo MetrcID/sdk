@@ -7,29 +7,24 @@ Encode and decode RetailID QR labels to enable product traceability and supply c
 ## Installation
 
 ```bash
-pip install retailid          # QR encode/decode only: no dependencies
-pip install "retailid[api]"   # also installs requests for the Retail ID API client
+pip install retailid
 ```
 
 Or with [uv](https://github.com/astral-sh/uv):
 
 ```bash
-uv pip install "retailid[api]"
+uv pip install retailid
 ```
 
 From a checkout of this repository:
 
 ```bash
 pip install .           # install the package via setup.py
-pip install ".[api]"    # with requests for the API client
 ```
 
-`retailid` has no required runtime dependencies. QR encode/decode, `load_config` and the error
-classes use only the standard library. [`requests`](https://requests.readthedocs.io/) is an
-optional dependency used only by the Retail ID API client (`retailid.api`): it is imported
-lazily, the first time you use `RetailIdClient`, `short_code_from_url` or one of the API
-response models, so `import retailid` works without it. Using an API name without `requests`
-installed raises `ImportError` telling you to install `retailid[api]`.
+`retailid` has no runtime dependencies. QR encode/decode and the Retail ID API client use only
+the standard library (the client sends requests with `urllib.request`), so `pip install retailid`
+includes the API client.
 
 ## Quick Start
 
@@ -118,10 +113,10 @@ get_short_url(batch_id: ObjectId | str, index: int,
 ## Retail ID API Client
 
 `RetailIdClient` calls the Metrc Retail ID endpoints (generate, info, receive, associate,
-merge, sales, catalog) using a [`requests.Session`](https://requests.readthedocs.io/). It needs
-the optional `requests` package: `pip install "retailid[api]"`. Requests
-use HTTP Basic auth: the vendor API key is the username and the user API key is the password.
-Keep both keys on your server; the client never logs them.
+merge, sales, catalog) using the standard library's `urllib.request`; it needs no extra
+packages. Requests use HTTP Basic auth: the vendor API key is the username and the user API key is the password.
+Keep both keys on your server; the client never logs them, and does not forward them when a
+response redirects to another URL.
 
 ### Configuration (`config.json`)
 
@@ -168,8 +163,22 @@ client = RetailIdClient.from_config(load_config(), timeout=10)  # keyword args o
 client = RetailIdClient(vendor_key, user_key, state_code="md")
 ```
 
-Pass `session=` to supply your own `requests.Session` (proxies, custom adapters, certificates).
-The client closes only sessions it created; use it as a context manager or call `close()`:
+Pass `opener=` to supply your own `urllib.request.OpenerDirector` (proxies, a custom TLS
+context or CA bundle, extra handlers). By default the client uses `urllib.request.build_opener()`,
+which honors the `HTTPS_PROXY`/`HTTP_PROXY` environment variables:
+
+```python
+import ssl
+import urllib.request
+
+opener = urllib.request.build_opener(
+    urllib.request.ProxyHandler({"https": "http://proxy.internal:3128"}),
+    urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile="corp-ca.pem")),
+)
+client = RetailIdClient.from_config(opener=opener)
+```
+
+The client closes only an opener it created; use it as a context manager or call `close()`:
 
 ```python
 with RetailIdClient.from_config() as client:
@@ -240,8 +249,9 @@ client.get_global_product(5)
 - 429 is retried after the `Retry-After` delay (or an increasing backoff). Timeouts and 5xx
   are retried only for reads (GET and `packages/info`).
 - Calls that change data (`generate`, `associate`, `merge`, sales) are never retried
-  automatically. A timeout (`requests.Timeout`) raises `RetailIdTimeoutError`: check the current state with
-  `get_packages_info` or `receive` before sending again.
+  automatically. A timeout raises `RetailIdTimeoutError`: check the current state with
+  `get_packages_info` or `receive` before sending again. Other network failures (DNS, refused
+  connection, TLS) raise `urllib.error.URLError`, unchanged.
 - List requests are capped at 10 records. `get_packages_info` splits larger lists for you;
   `associate` and `post_sales` raise `ValueError` instead, so you control each change.
 
@@ -279,17 +289,14 @@ RetailID supports two URL formats:
 ## Development
 
 Packaging metadata and dependencies are in `setup.py` (built with setuptools via
-`pyproject.toml`, which also holds the pytest/mypy/ruff config). `install_requires` is empty;
-`requests` is in the `api` extra. `requirements.txt` lists `requests` for the API client; keep
-it in sync with the `api` extra in `setup.py`. Keep `retailid/__init__.py` free of top-level
-imports of `retailid.api` or `requests`: API names are loaded lazily through the module
-`__getattr__`, and `tests/test_lazy_import.py` checks that `import retailid` works without
-`requests`.
+`pyproject.toml`, which also holds the pytest/mypy/ruff config). `install_requires` is empty:
+the package uses only the standard library. Keep it that way;
+`requirements.txt` documents that there are no runtime dependencies.
 
 ```text
 src/retailid/
-    __init__.py   QR encode/decode, public exports (API names loaded lazily)
-    api.py        RetailIdClient (requests-based) and response models
+    __init__.py   QR encode/decode, public exports
+    api.py        RetailIdClient (urllib.request-based) and response models
     config.py     config.json loading (RetailIdConfig, load_config)
     errors.py     RetailIdApiError hierarchy, RetailIdTimeoutError, RetailIdConfigError
 ```

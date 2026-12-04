@@ -3,12 +3,18 @@
 """Tests for the Retail ID API client, using examples from the integration guide."""
 
 import base64
+import io
 import json
+import socket
+import threading
+import urllib.error
+import urllib.request
+import urllib.response
+from email.message import Message
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-import requests
-from requests.structures import CaseInsensitiveDict
 
 from retailid import (
     Association,
@@ -34,58 +40,97 @@ QR_B = "https://1a4.com/ZScU6dsbUk98nsJEAB"
 QR_C = "https://1a4.com/ZScU6dsbUk98nsJEAC"
 
 
-class FakeSession(requests.Session):
+def _headers(values=None):
+    message = Message()
+    for name, value in (values or {}).items():
+        message[name] = value
+    return message
+
+
+class FakeResponse:
+    """A queued response: status, JSON payload and headers."""
+
+    def __init__(self, payload, status=200, headers=None):
+        self.status = status
+        self.body = b"" if payload is None else json.dumps(payload).encode()
+        self.headers = headers or {}
+
+
+class FakeHandler(urllib.request.BaseHandler):
     """
-    A real ``requests.Session`` whose ``send`` records the prepared request and
-    replays queued responses, so auth, query encoding and JSON bodies are built
-    by requests itself.
+    A urllib handler that records each request and replays queued responses.
+
+    It sits in a real ``OpenerDirector`` ahead of the network handlers, so
+    urllib itself builds the request and turns non-2xx responses into
+    ``HTTPError`` exactly as it would for a real server.
     """
 
-    def __init__(self, *responses):
-        super().__init__()
+    handler_order = 100  # before the default HTTP(S) handlers
+
+    def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
 
-    def send(self, request, **kwargs):
-        parts = urlsplit(request.url)
+    def https_open(self, request):
+        parts = urlsplit(request.full_url)
+        body = request.data
         self.calls.append(
             {
-                "method": request.method,
+                "method": request.get_method(),
                 "path": parts.path,
                 "query": {k: v[0] for k, v in parse_qs(parts.query).items()},
-                "headers": dict(request.headers),
-                "json": json.loads(request.body) if request.body else None,
-                "timeout": kwargs.get("timeout"),
+                # urllib capitalizes header names ("Content-type"); compare lower-case.
+                "headers": {k.lower(): v for k, v in request.header_items()},
+                "json": json.loads(body) if body else None,
+                "timeout": request.timeout,
             }
         )
         response = self.responses.pop(0)
         if isinstance(response, BaseException):
             raise response
-        response.request = request
-        response.url = request.url
-        return response
+        result = urllib.response.addinfourl(
+            io.BytesIO(response.body),
+            _headers(response.headers),
+            request.full_url,
+            response.status,
+        )
+        result.msg = "fake"
+        return result
+
+    http_open = https_open
+
+
+class FakeOpener(urllib.request.OpenerDirector):
+    """A real opener (``build_opener`` defaults) whose network calls go to a FakeHandler."""
+
+    def __init__(self, *responses):
+        super().__init__()
+        self.fake = FakeHandler(responses)
+        default = urllib.request.build_opener(self.fake)
+        for handler in default.handlers:
+            self.add_handler(handler)
+
+    @property
+    def calls(self):
+        return self.fake.calls
 
 
 def ok(payload, status=200, headers=None):
-    response = requests.Response()
-    response.status_code = status
-    response.headers = CaseInsensitiveDict(headers or {})
-    response._content = b"" if payload is None else json.dumps(payload).encode()
-    return response
+    return FakeResponse(payload, status, headers)
 
 
 def make_client(*responses, **kwargs):
-    session = FakeSession(*responses)
+    opener = FakeOpener(*responses)
     sleeps = []
     client = RetailIdClient(
         "vendor-key",
         "user-key",
         state_code="md",
-        session=session,
+        opener=opener,
         sleep=sleeps.append,
         **kwargs,
     )
-    return client, session, sleeps
+    return client, opener, sleeps
 
 
 class TestClientSetup:
@@ -107,25 +152,63 @@ class TestClientSetup:
         client, transport, _ = make_client(ok([]))
         client.get_facilities()
         expected = base64.b64encode(b"vendor-key:user-key").decode()
-        assert transport.calls[0]["headers"]["Authorization"] == f"Basic {expected}"
+        assert transport.calls[0]["headers"]["authorization"] == f"Basic {expected}"
+        assert transport.calls[0]["headers"]["accept"] == "application/json"
+        assert transport.calls[0]["headers"]["user-agent"] == "retailid-python"
         assert "vendor-key" not in repr(client)
         assert "user-key" not in repr(client)
 
-    def test_timeout_is_passed_to_requests(self):
+    def test_timeout_is_passed_to_urllib(self):
         client, transport, _ = make_client(ok([]), timeout=12.5)
         client.get_facilities()
         assert transport.calls[0]["timeout"] == 12.5
 
-    def test_close_only_closes_owned_session(self):
-        session = FakeSession()
+    def test_close_only_closes_owned_opener(self):
+        opener = FakeOpener()
         closed = []
-        session.close = lambda: closed.append(True)
-        with RetailIdClient("v", "u", state_code="md", session=session):
+        opener.close = lambda: closed.append(True)
+        with RetailIdClient("v", "u", state_code="md", opener=opener):
             pass
         assert closed == []
         owned = RetailIdClient("v", "u", state_code="md")
-        assert isinstance(owned.session, requests.Session)
+        assert isinstance(owned.opener, urllib.request.OpenerDirector)
         owned.close()
+
+    def test_get_sends_no_body_or_content_type(self):
+        client, transport, _ = make_client(ok([]))
+        client.get_facilities()
+        assert transport.calls[0]["json"] is None
+        assert "content-type" not in transport.calls[0]["headers"]
+
+    def test_query_values_are_form_encoded(self):
+        client, transport, _ = make_client(ok({"Eaches": []}))
+        client.request("GET", "/x", license_number="A B&C", params={"flag": True, "skip": None})
+        assert transport.calls[0]["query"] == {"licenseNumber": "A B&C", "flag": "True"}
+
+    def test_auth_header_is_not_sent_to_redirect_target(self):
+        client, transport, _ = make_client(
+            ok(None, status=302, headers={"Location": "https://elsewhere.example/x"}),
+            ok({"Eaches": []}),
+        )
+        client.receive(LICENSE, LABEL)
+        assert "authorization" in transport.calls[0]["headers"]
+        assert "authorization" not in transport.calls[1]["headers"]
+
+    def test_connection_error_is_not_wrapped(self):
+        client, _, _ = make_client(urllib.error.URLError(ConnectionRefusedError("refused")))
+        with pytest.raises(urllib.error.URLError):
+            client.get_facilities()
+
+    def test_non_json_body_is_returned_as_text(self):
+        client, transport, _ = make_client(ok(None))
+        transport.fake.responses[0].body = b"\xef\xbb\xbf{\"Id\": 1}"
+        assert client.request("GET", "/x") == {"Id": 1}
+        client, transport, _ = make_client(ok(None, status=500), ok(None))
+        transport.fake.responses[0].body = b"<html>oops</html>"
+        transport.fake.responses[1].body = b"plain text"
+        with pytest.raises(ServerError) as exc:
+            client.generate(LICENSE, LABEL, 1)
+        assert exc.value.body == "<html>oops</html>"
 
 
 class TestConfig:
@@ -140,14 +223,14 @@ class TestConfig:
             {"vendor_api_key": "vendor-key", "user_api_key": "user-key", "state_code": "co",
              "timeout": 5, "max_retries": 1},
         )
-        session = FakeSession(ok([]))
-        client = RetailIdClient.from_config(path, session=session)
+        opener = FakeOpener(ok([]))
+        client = RetailIdClient.from_config(path, opener=opener)
         assert client.base_url == "https://api-co.metrc.com"
         assert client.timeout == 5.0
         assert client.max_retries == 1
         client.get_facilities()
         expected = base64.b64encode(b"vendor-key:user-key").decode()
-        assert session.calls[0]["headers"]["Authorization"] == f"Basic {expected}"
+        assert opener.calls[0]["headers"]["authorization"] == f"Basic {expected}"
 
     def test_base_url_and_env_var(self, tmp_path, monkeypatch):
         path = self.write(
@@ -214,7 +297,7 @@ class TestLabelPrinting:
         assert call["path"] == "/retailid/v2/generate"
         assert call["query"] == {"licenseNumber": LICENSE}
         assert call["json"] == {"PackageLabel": LABEL, "Quantity": 3}
-        assert call["headers"]["Content-Type"] == "application/json"
+        assert call["headers"]["content-type"] == "application/json"
 
     def test_generate_rejects_bad_quantity(self):
         client, _, _ = make_client()
@@ -446,7 +529,7 @@ class TestErrorsAndRetries:
         assert len(transport.calls) == 1
 
     def test_write_timeout_is_not_retried(self):
-        client, transport, _ = make_client(requests.exceptions.ReadTimeout("timed out"))
+        client, transport, _ = make_client(TimeoutError("timed out"))
         with pytest.raises(RetailIdTimeoutError) as exc:
             client.generate(LICENSE, LABEL, 1)
         assert exc.value.method == "POST"
@@ -454,7 +537,7 @@ class TestErrorsAndRetries:
 
     def test_read_timeout_is_retried(self):
         client, transport, _ = make_client(
-            requests.exceptions.ConnectTimeout("timed out"), ok({"Eaches": [QR_A]})
+            urllib.error.URLError(socket.timeout("timed out")), ok({"Eaches": [QR_A]})
         )
         assert client.receive(LICENSE, LABEL).eaches == [QR_A]
         assert len(transport.calls) == 2
@@ -465,6 +548,76 @@ class TestErrorsAndRetries:
         assert err.message == "no access"
         assert isinstance(errors.error_for_status(503, None, {}), errors.ServerError)
         assert type(errors.error_for_status(418, "teapot", {})) is errors.RetailIdApiError
-        limited = errors.error_for_status(429, None, CaseInsensitiveDict({"retry-after": "3"}))
+        limited = errors.error_for_status(429, None, _headers({"retry-after": "3"}))
         assert isinstance(limited, RateLimitError)
         assert limited.retry_after == 3.0
+
+
+class _Server(BaseHTTPRequestHandler):
+    """Local HTTP server for an end-to-end check through a real socket."""
+
+    seen = []
+    replies = []
+
+    def _reply(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        self.seen.append(
+            {
+                "method": self.command,
+                "path": self.path,
+                "authorization": self.headers.get("Authorization"),
+                "body": self.rfile.read(length) if length else b"",
+            }
+        )
+        status, headers, body = self.replies.pop(0)
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _reply
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def server():
+    _Server.seen = []
+    _Server.replies = []
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Server)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield httpd
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+class TestRealHttp:
+    def test_round_trip_through_urllib(self, server):
+        _Server.replies = [
+            (429, {"Retry-After": "0"}, b""),
+            (200, {"Content-Type": "application/json"}, b'{"IssuanceId": "abc"}'),
+        ]
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        sleeps = []
+        with RetailIdClient("vendor-key", "user-key", base_url=base_url, sleep=sleeps.append) as c:
+            assert c.generate(LICENSE, LABEL, 2).issuance_id == "abc"
+        assert sleeps == [0.0]
+        expected = "Basic " + base64.b64encode(b"vendor-key:user-key").decode()
+        first = _Server.seen[0]
+        assert first["method"] == "POST"
+        assert first["path"] == f"/retailid/v2/generate?licenseNumber={LICENSE}"
+        assert first["authorization"] == expected
+        assert json.loads(first["body"]) == {"PackageLabel": LABEL, "Quantity": 2}
+
+    def test_error_body_is_decoded(self, server):
+        _Server.replies = [(404, {}, b'{"Message": "Package not found"}')]
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        client = RetailIdClient("v", "u", base_url=base_url)
+        with pytest.raises(NotFoundError, match="Package not found"):
+            client.receive(LICENSE, LABEL)

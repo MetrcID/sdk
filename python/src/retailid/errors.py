@@ -10,6 +10,7 @@ code. Timeouts become :class:`RetailIdTimeoutError`.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from email.message import Message
 from typing import Any
 
 __all__ = [
@@ -138,7 +139,7 @@ def _parse_retry_after(value: str | None) -> float | None:
 def error_for_status(
     status: int,
     payload: Any,
-    headers: Mapping[str, str],
+    headers: Mapping[str, str] | Message,
     *,
     method: str = "",
     path: str = "",
@@ -147,7 +148,8 @@ def error_for_status(
     Build the error for a non-2xx response.
 
     ``payload`` is the decoded response body. ``headers`` should be
-    case-insensitive (as ``requests`` provides) so ``Retry-After`` is found.
+    case-insensitive (like the :class:`email.message.Message` that
+    :mod:`urllib.request` returns) so ``Retry-After`` is found.
     """
     message = _message_from(payload)
     if status == 429:

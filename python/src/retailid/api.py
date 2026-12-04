@@ -13,31 +13,26 @@ Wraps the endpoints described in the Retail ID API Integration Guide:
 Every request is authenticated with HTTP Basic auth using the vendor API key
 as the username and the user API key as the password. Keys are never logged.
 
-HTTP is handled by `requests <https://requests.readthedocs.io/>`_, an optional
-dependency installed with ``pip install "retailid[api]"``. ``import retailid``
-does not load this module until an API name is used. Errors live
-in :mod:`retailid.errors`; credentials can be loaded from ``config.json`` with
+HTTP is handled by :mod:`urllib.request` from the standard library, so the
+client has no third-party dependencies. Errors live in :mod:`retailid.errors`; credentials can be loaded from ``config.json`` with
 :meth:`RetailIdClient.from_config`.
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import random
+import socket
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from email.message import Message
 from typing import Any, Callable
-
-try:
-    import requests
-    from requests.auth import HTTPBasicAuth
-except ImportError as e:  # pragma: no cover - exercised in a subprocess test
-    raise ImportError(
-        "The Retail ID API client requires the 'requests' package. "
-        'Install it with: pip install "retailid[api]"'
-    ) from e
 
 from .config import PathLike, RetailIdConfig, load_config
 from .errors import (
@@ -92,6 +87,8 @@ SALES_ENDPOINTS: Mapping[str, str] = {
 }
 
 JsonValue = Any
+
+_USER_AGENT = "retailid-python"
 
 
 # ---------------------------------------------------------------------------
@@ -268,8 +265,9 @@ class RetailIdClient:
     never retried after a timeout or server error, because they may already
     have been applied (section 10 of the guide).
 
-    The client keeps a :class:`requests.Session` for connection reuse. Use it
-    as a context manager, or call :meth:`close`, to release connections.
+    Requests are sent with a :class:`urllib.request.OpenerDirector`. Pass
+    ``opener=`` to use your own (proxies, TLS context, extra handlers). Use the
+    client as a context manager, or call :meth:`close`, to release it.
     """
 
     def __init__(
@@ -282,7 +280,7 @@ class RetailIdClient:
         timeout: float = 30.0,
         max_retries: int = 3,
         backoff_base: float = 1.0,
-        session: requests.Session | None = None,
+        opener: urllib.request.OpenerDirector | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ):
         """
@@ -294,8 +292,9 @@ class RetailIdClient:
             timeout: Per-request timeout in seconds.
             max_retries: Maximum retries for retryable responses.
             backoff_base: Base delay in seconds when no ``Retry-After`` is sent.
-            session: Optional ``requests.Session`` (e.g. with proxies or custom
-                adapters). It is not closed by :meth:`close`.
+            opener: Optional :class:`urllib.request.OpenerDirector`, e.g. from
+                ``urllib.request.build_opener(ProxyHandler(...), HTTPSHandler(context=...))``.
+                It is not closed by :meth:`close`.
             sleep: Sleep function, mainly for testing.
         """
         if not vendor_api_key or not user_api_key:
@@ -308,10 +307,11 @@ class RetailIdClient:
         self.timeout = timeout
         self.max_retries = max_retries
         self.backoff_base = backoff_base
-        self._owns_session = session is None
-        self.session = session if session is not None else requests.Session()
+        self._owns_opener = opener is None
+        self.opener = opener if opener is not None else urllib.request.build_opener()
         self._sleep = sleep
-        self._auth = HTTPBasicAuth(vendor_api_key, user_api_key)
+        credentials = f"{vendor_api_key}:{user_api_key}".encode()
+        self._authorization = "Basic " + base64.b64encode(credentials).decode("ascii")
 
     @classmethod
     def from_config(
@@ -323,7 +323,7 @@ class RetailIdClient:
         Build a client from a ``config.json`` path or a :class:`RetailIdConfig`.
 
         With no argument, reads ``$RETAILID_CONFIG`` or ``./config.json``.
-        Extra keyword arguments (``session``, ``timeout``, ...) are passed to
+        Extra keyword arguments (``opener``, ``timeout``, ...) are passed to
         the constructor and override values from the file.
 
         Raises:
@@ -346,9 +346,9 @@ class RetailIdClient:
         return f"RetailIdClient(base_url={self.base_url!r})"
 
     def close(self) -> None:
-        """Close the underlying session if the client created it."""
-        if self._owns_session:
-            self.session.close()
+        """Close the underlying opener if the client created it."""
+        if self._owns_opener:
+            self.opener.close()
 
     def __enter__(self) -> RetailIdClient:
         return self
@@ -387,21 +387,23 @@ class RetailIdClient:
         if params:
             query.update({k: v for k, v in params.items() if v is not None})
         url = self.base_url + path
+        if query:
+            url += "?" + urllib.parse.urlencode(query, doseq=True)
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": _USER_AGENT,
+        }
+        data: bytes | None = None
+        if json_body is not None:
+            data = json.dumps(json_body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
 
         attempt = 0
         while True:
             started = time.monotonic()
             try:
-                response = self.session.request(
-                    method,
-                    url,
-                    params=query or None,
-                    json=json_body,
-                    headers={"Accept": "application/json"},
-                    auth=self._auth,
-                    timeout=self.timeout,
-                )
-            except requests.Timeout as e:
+                status, body, response_headers = self._send(method, url, data, headers)
+            except (TimeoutError, socket.timeout) as e:
                 logger.warning(
                     "%s %s license=%s timed out after %.2fs",
                     method, path, license_number, time.monotonic() - started,
@@ -414,15 +416,15 @@ class RetailIdClient:
 
             logger.debug(
                 "%s %s license=%s -> %d in %.2fs",
-                method, path, license_number, response.status_code, time.monotonic() - started,
+                method, path, license_number, status, time.monotonic() - started,
             )
-            if 200 <= response.status_code < 300:
-                return self._decode(response)
+            if 200 <= status < 300:
+                return self._decode(body)
 
             error = error_for_status(
-                response.status_code,
-                self._decode(response),
-                response.headers,
+                status,
+                self._decode(body),
+                response_headers,
                 method=method,
                 path=path,
             )
@@ -436,7 +438,7 @@ class RetailIdClient:
                 )
                 logger.info(
                     "%s %s -> %d, retrying in %.2fs (attempt %d/%d)",
-                    method, path, response.status_code, delay, attempt, self.max_retries,
+                    method, path, status, delay, attempt, self.max_retries,
                 )
                 self._sleep(delay)
                 continue
@@ -446,13 +448,40 @@ class RetailIdClient:
         # "wait a little longer after each attempt"
         return float(self.backoff_base * (2 ** (attempt - 1)) + random.uniform(0, 0.25))
 
+    def _send(
+        self, method: str, url: str, data: bytes | None, headers: Mapping[str, str]
+    ) -> tuple[int, bytes, Message]:
+        """
+        Send one request and return ``(status, body, headers)``.
+
+        Non-2xx responses are returned, not raised. Timeouts raise
+        :class:`TimeoutError` (:class:`socket.timeout` on Python 3.9).
+        """
+        request = urllib.request.Request(url, data=data, headers=dict(headers), method=method)
+        # Unredirected: urllib copies ordinary headers to a redirect target,
+        # which could send the keys to another host.
+        request.add_unredirected_header("Authorization", self._authorization)
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                return int(response.status), response.read(), response.headers
+        except urllib.error.HTTPError as e:
+            # Non-2xx: the error object is also the response.
+            try:
+                return e.code, e.read(), e.headers
+            finally:
+                e.close()
+        except urllib.error.URLError as e:
+            # Connect timeouts arrive wrapped in URLError.
+            if isinstance(e.reason, (TimeoutError, socket.timeout)):
+                raise e.reason from e
+            raise
+
     @staticmethod
-    def _decode(response: requests.Response) -> JsonValue:
-        body = response.content
+    def _decode(body: bytes) -> JsonValue:
         if not body or not body.strip():
             return None
         try:
-            return response.json()
+            return json.loads(body.decode("utf-8-sig"))
         except ValueError:
             return body.decode("utf-8", errors="replace")
 
