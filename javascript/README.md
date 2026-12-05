@@ -401,8 +401,13 @@ npm run typecheck
 # Build all bundles and type declarations
 npm run build
 
-# Run tests (builds first; the browser test runs against dist/retailid.min.js)
+# Run tests (builds first). The QR tests run the committed vectors in
+# ../test-vectors/qr-vectors.json against all three shipped QR bundles:
+# dist/retailid.min.js (browser/CDN), dist/retailid.esm.js (import) and dist/retailid.cjs (require).
 npm test
+
+# Check that the committed QR vectors match what the built SDK produces (writes nothing)
+node scripts/generate-qr-vectors.mjs --check
 
 # Coverage report for the API client (src/api, src/node). The provider is installed
 # on demand, not committed, so the dependency tree stays minimal.
@@ -412,11 +417,23 @@ npx vitest run --coverage
 # Verify the packed package: contents, ESM/CJS exports, and TypeScript resolution
 npm run verify:package
 
-# Verify QR bundles are byte-identical to a baseline ref (default: upstream/main)
-npm run verify:qr-bundle
+# Verify QR bundles are byte-identical to a baseline ref, and that the browser bundle
+# contains no API, auth, fetch or Node code. The default ref is upstream/main; in a clone
+# without an `upstream` remote, name the commit or branch to compare against:
+npm run verify:qr-bundle -- --baseline <git-ref>
 ```
 
 The toolchain (including TypeScript) is pinned in `package-lock.json`. Use `npm ci` so builds are reproducible.
+
+`verify:qr-bundle` is a manual review aid, not a CI check: a deliberate QR change makes the
+bundles differ from the baseline by design.
+
+### Continuous integration
+
+`.github/workflows/javascript.yml` runs `npm ci`, `npm run typecheck`, `npm test`, the QR vector
+`--check` and `npm run verify:package` on Ubuntu and Windows with Node 22. It runs on pull requests
+and pushes to `main` that change `javascript/**`, `test-vectors/**` or the workflow itself, so a
+change to the shared QR fixture alone still runs the JavaScript tests.
 
 ## License
 
