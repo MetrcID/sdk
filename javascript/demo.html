@@ -97,7 +97,7 @@
     <h2>Decode URL → Tag + Index</h2>
     <label for="decodeUrl">QR Code URL</label>
     <input type="text" id="decodeUrl" placeholder="HTTPS://D.1A4.COM/10NOIEYKAJDG6CF0EXGJL">
-    <p class="examples">Try: HTTPS://D.1A4.COM/10NOIEYKAJDG6CF0EXGJL (base36) or https://d.1a4.com/q83vASNFZwAAAnGQAQ (base64)</p>
+    <p class="examples">Try: HTTPS://D.1A4.COM/10NOIEYKAJDG6CF0EXGJL (Base36, current format) or https://d.1a4.com/q83vASNFZwAAAnGQAQ (Base64, legacy format; existing labels still decode)</p>
     <div class="checkbox-row">
       <input type="checkbox" id="strictMode">
       <label for="strictMode">Strict mode (require known prefix or valid MongoDB timestamp)</label>
@@ -118,15 +118,19 @@
       <div>
         <label for="encodeFormat">Format</label>
         <select id="encodeFormat">
-          <option value="base36">Base36 (default)</option>
+          <option value="base36">Base36 (default, recommended)</option>
           <option value="base64">Base64 (legacy)</option>
         </select>
       </div>
     </div>
+    <p class="examples">Use Base36 for new labels. Base64 output exists for compatibility with legacy labels; confirm the receiving system accepts newly generated Base64 codes before printing them.</p>
     <button onclick="encodeUrl()">Encode</button>
     <div id="encodeResult" class="result" style="display:none;"></div>
   </div>
 
+  <p class="examples">This page loads the published CDN build (cdn.1a4.com/qr/js/retailid.min.js), not a local dist/ build.</p>
+
+  <!-- Published CDN build. To try local changes, point this at dist/retailid.min.js after `npm run build`. -->
   <script src="https://cdn.1a4.com/qr/js/retailid.min.js"></script>
   <script>
     function copyToClipboard(text, btn) {
