@@ -179,22 +179,37 @@ try {
   // (no network), and one class identity across ./api and ./node.
   const apiProbe = `
     const keysOf = (x) => Object.keys(x).filter((k) => k !== 'default' && k !== '__esModule').sort();
+    let sent;
     const client = new api.RetailIdClient({ vendorApiKey: 'v', userApiKey: 'u', stateCode: 'md',
-      fetch: async () => new Response(JSON.stringify({ Eaches: ['https://1a4.com/ABC'] })) });
+      fetch: async (url, init) => {
+        sent = { url, method: init.method, auth: init.headers.Authorization, accept: init.headers.Accept };
+        return new Response(JSON.stringify({ Eaches: ['https://1a4.com/ABC'] }));
+      } });
     const received = await client.receiveByQr('837-XYZ', 'https://1a4.com/ABC');
     const configError = await nodeEntry.loadConfig('definitely-missing-config.json').catch((e) => e);
     console.log(JSON.stringify({
-      api: keysOf(api), node: keysOf(nodeEntry), eaches: received.eaches,
+      api: keysOf(api), node: keysOf(nodeEntry), eaches: received.eaches, sent,
       sharedIdentity: configError instanceof api.RetailIdConfigError && configError instanceof api.RetailIdError,
     }));
   `;
+  // Request the packaged client must put on the wire for receiveByQr above: the
+  // state base URL, the short code only, licenseNumber in the query, Basic auth of 'v:u'.
+  const EXPECTED_REQUEST = {
+    url: 'https://api-md.metrc.com/retailid/v2/receive/qr/ABC?licenseNumber=837-XYZ',
+    method: 'GET',
+    auth: `Basic ${Buffer.from('v:u').toString('base64')}`,
+    accept: 'application/json',
+  };
   const verifyApi = (output) => {
     const result = JSON.parse(output);
     sameList(result.api, API_EXPORTS, 'api exports');
     sameList(result.node, NODE_EXPORTS, 'node exports');
+    if (JSON.stringify(result.sent) !== JSON.stringify(EXPECTED_REQUEST)) {
+      throw new Error(`unexpected request ${JSON.stringify(result.sent)}`);
+    }
     if (result.eaches[0] !== 'https://1a4.com/ABC') throw new Error('client call through stub fetch failed');
     if (!result.sharedIdentity) throw new Error('./node errors are not instances of ./api classes');
-    return `${result.api.length} api + ${result.node.length} node exports; client call ok; shared class identity`;
+    return `${result.api.length} api + ${result.node.length} node exports; request + response ok; shared class identity`;
   };
   check('runtime: ESM import ./api + ./node', () =>
     verifyApi(node(['--input-type=module', '-e',

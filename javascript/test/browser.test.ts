@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { readFileSync } from 'fs';
-import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname, resolve } from 'path';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -411,65 +412,88 @@ describe('RetailId Browser Bundle', () => {
       }
     });
 
-    qrVectors.labels.forEach((label) => {
-      it(`${label.id}: should encode to the expected Base36 and Base64 URLs`, () => {
-        const batchId = new RetailId.ObjectId(label.batchId);
-        expect(RetailId.getShortUrl(batchId, label.index)).toBe(qrBase36Url(defaultDomain, label.base36Code));
-        expect(RetailId.getShortUrl(batchId, label.index, { base64: true })).toBe(qrBase64Url(defaultDomain, label.base64Code));
+    // The same committed expectations run against every shipped QR artifact: the
+    // browser/CDN IIFE (loaded in JSDOM above), and the ESM and CJS bundles that
+    // `import` and `require` consumers of @metrc/retailid resolve to.
+    let esmSdk: any;
+    let cjsSdk: any;
+    beforeAll(async () => {
+      esmSdk = await import(/* @vite-ignore */ pathToFileURL(resolve(__dirname, '../dist/retailid.esm.js')).href);
+      cjsSdk = createRequire(import.meta.url)(resolve(__dirname, '../dist/retailid.cjs'));
+    });
+    const qrArtifacts: Array<[string, () => any]> = [
+      ['browser IIFE dist/retailid.min.js', () => RetailId],
+      ['ESM dist/retailid.esm.js', () => esmSdk],
+      ['CJS dist/retailid.cjs', () => cjsSdk],
+    ];
+
+    describe.each(qrArtifacts)('%s', (_artifact, sdk) => {
+      it('should load the bundle and expose the QR classes', () => {
+        expect(typeof sdk().ObjectId).toBe('function');
+        expect(typeof sdk().RetailIdPair).toBe('function');
+        expect(typeof sdk().getShortUrl).toBe('function');
       });
 
-      it(`${label.id}: should decode both encodings in default and strict mode`, () => {
-        const inputs = [
-          qrBase36Url(defaultDomain, label.base36Code),
-          qrBase64Url(defaultDomain, label.base64Code),
-          label.base36Code,
-          label.base64Code,
-        ];
-        for (const strict of [false, true]) {
-          for (const input of inputs) {
-            const context = `${label.id} ${input} strict=${strict}`;
-            const pair = new RetailId.RetailIdPair(input, strict);
-            expect(batchHex(pair), context).toBe(label.batchId);
-            expect(pair.index, context).toBe(label.index);
+      qrVectors.labels.forEach((label) => {
+        it(`${label.id}: should encode to the expected Base36 and Base64 URLs`, () => {
+          const batchId = new (sdk().ObjectId)(label.batchId);
+          expect(sdk().getShortUrl(batchId, label.index)).toBe(qrBase36Url(defaultDomain, label.base36Code));
+          expect(sdk().getShortUrl(batchId, label.index, { base64: true })).toBe(qrBase64Url(defaultDomain, label.base64Code));
+        });
+
+        it(`${label.id}: should decode both encodings in default and strict mode`, () => {
+          const inputs = [
+            qrBase36Url(defaultDomain, label.base36Code),
+            qrBase64Url(defaultDomain, label.base64Code),
+            label.base36Code,
+            label.base64Code,
+          ];
+          for (const strict of [false, true]) {
+            for (const input of inputs) {
+              const context = `${label.id} ${input} strict=${strict}`;
+              const pair = new (sdk().RetailIdPair)(input, strict);
+              expect(batchHex(pair), context).toBe(label.batchId);
+              expect(pair.index, context).toBe(label.index);
+            }
           }
-        }
+        });
       });
-    });
 
-    qrVectors.customDomain.forEach((vector) => {
-      it(`${vector.id}: should encode with a custom domain and decode back to the same label`, () => {
-        const label = qrVectors.labels.find((candidate) => candidate.id === vector.label);
-        expect(label, vector.label).toBeDefined();
-        const batchId = new RetailId.ObjectId(label!.batchId);
-        expect(RetailId.getShortUrl(batchId, label!.index, { domain: vector.domain })).toBe(vector.base36Url);
-        expect(RetailId.getShortUrl(batchId, label!.index, { domain: vector.domain, base64: true })).toBe(vector.base64Url);
-        for (const url of [vector.base36Url, vector.base64Url]) {
-          const pair = new RetailId.RetailIdPair(url);
-          expect(batchHex(pair), url).toBe(label!.batchId);
-          expect(pair.index, url).toBe(label!.index);
-        }
+      qrVectors.customDomain.forEach((vector) => {
+        it(`${vector.id}: should encode with a custom domain and decode back to the same label`, () => {
+          const label = qrVectors.labels.find((candidate) => candidate.id === vector.label);
+          expect(label, vector.label).toBeDefined();
+          const batchId = new (sdk().ObjectId)(label!.batchId);
+          expect(sdk().getShortUrl(batchId, label!.index, { domain: vector.domain })).toBe(vector.base36Url);
+          expect(sdk().getShortUrl(batchId, label!.index, { domain: vector.domain, base64: true })).toBe(vector.base64Url);
+          for (const url of [vector.base36Url, vector.base64Url]) {
+            const pair = new (sdk().RetailIdPair)(url);
+            expect(batchHex(pair), url).toBe(label!.batchId);
+            expect(pair.index, url).toBe(label!.index);
+          }
+        });
       });
-    });
 
-    qrVectors.strictRejections.forEach((vector) => {
-      it(`${vector.id}: strict mode should reject an unknown prefix with an invalid timestamp`, () => {
-        const inputs = [
-          qrBase36Url(defaultDomain, vector.base36Code),
-          qrBase64Url(defaultDomain, vector.base64Code),
-          vector.base36Code,
-          vector.base64Code,
-        ];
-        for (const input of inputs) {
-          expect(() => new RetailId.RetailIdPair(input, true), `${vector.id} ${input}`).toThrow(/Unrecognized URL/);
-        }
+      qrVectors.strictRejections.forEach((vector) => {
+        it(`${vector.id}: strict mode should reject an unknown prefix with an invalid timestamp`, () => {
+          const inputs = [
+            qrBase36Url(defaultDomain, vector.base36Code),
+            qrBase64Url(defaultDomain, vector.base64Code),
+            vector.base36Code,
+            vector.base64Code,
+          ];
+          for (const input of inputs) {
+            expect(() => new (sdk().RetailIdPair)(input, true), `${vector.id} ${input}`).toThrow(/Unrecognized URL/);
+          }
+        });
       });
-    });
 
-    qrVectors.invalidInputs.forEach((vector) => {
-      it(`${vector.id}: should reject '${vector.input}' in default and strict mode`, () => {
-        for (const strict of [false, true]) {
-          expect(() => new RetailId.RetailIdPair(vector.input, strict), `${vector.id} strict=${strict}`).toThrow(/Unrecognized URL/);
-        }
+      qrVectors.invalidInputs.forEach((vector) => {
+        it(`${vector.id}: should reject '${vector.input}' in default and strict mode`, () => {
+          for (const strict of [false, true]) {
+            expect(() => new (sdk().RetailIdPair)(vector.input, strict), `${vector.id} strict=${strict}`).toThrow(/Unrecognized URL/);
+          }
+        });
       });
     });
   });
