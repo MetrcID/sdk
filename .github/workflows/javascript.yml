@@ -1,0 +1,66 @@
+# JavaScript SDK (@metrc/retailid): type-check, build, test and verify the
+# publishable package on Linux and Windows.
+#
+# test-vectors/** is included because the JavaScript tests read the shared QR
+# fixture: a change to the fixture alone must still run them.
+name: JavaScript
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'javascript/**'
+      - 'test-vectors/**'
+      - '.github/workflows/javascript.yml'
+  pull_request:
+    paths:
+      - 'javascript/**'
+      - 'test-vectors/**'
+      - '.github/workflows/javascript.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: javascript-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ['22']
+    defaults:
+      run:
+        working-directory: javascript
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: javascript/package-lock.json
+
+      - name: Install (lockfile)
+        run: npm ci --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run typecheck
+
+      # pretest builds dist/ first; the QR suites run the committed vectors
+      # against the browser IIFE, ESM and CJS bundles.
+      - name: Build and test
+        run: npm test
+
+      - name: Committed QR vectors are current
+        run: node scripts/generate-qr-vectors.mjs --check
+
+      - name: Verify packed package (tarball contents, exports, types)
+        run: npm run verify:package
