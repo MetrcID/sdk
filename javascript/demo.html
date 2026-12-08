@@ -88,7 +88,7 @@
 </head>
 <body>
   <div class="header">
-    <img src="https://cdn.1a4.com/qr/js/logo-xsmall.png" alt="RetailId">
+    <img src="logo-xsmall.png" alt="RetailId">
     <h1>SDK Demo</h1>
   </div>
   <p class="subtitle">Decode and encode RetailId QR code URLs</p>
@@ -128,10 +128,10 @@
     <div id="encodeResult" class="result" style="display:none;"></div>
   </div>
 
-  <p class="examples">This page loads the published CDN build (cdn.1a4.com/qr/js/retailid.min.js), not a local dist/ build.</p>
+  <p class="examples">This page loads the published npm build from jsDelivr, not a local dist/ build.</p>
 
   <!-- Published CDN build. To try local changes, point this at dist/retailid.min.js after `npm run build`. -->
-  <script src="https://cdn.1a4.com/qr/js/retailid.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@metrc/retailid@0/dist/retailid.min.js"></script>
   <script>
     function copyToClipboard(text, btn) {
       navigator.clipboard.writeText(text).then(() => {
