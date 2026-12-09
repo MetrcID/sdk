@@ -1,6 +1,6 @@
 {
   "name": "@metrc/retailid",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Official SDK for encoding and decoding Metrc RetailID QR labels",
   "main": "dist/retailid.cjs",
   "module": "dist/retailid.esm.js",
@@ -50,8 +50,7 @@
     "test:watch": "vitest",
     "verify:qr-bundle": "node scripts/verify-qr-bundle.mjs",
     "verify:package": "node scripts/verify-package.mjs",
-    "prepublishOnly": "npm run typecheck && npm test",
-    "publish:cdn": "./publish.sh"
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "keywords": [
     "retailid",
@@ -65,12 +64,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/user/retailid-sdk.git",
+    "url": "https://github.com/MetrcID/sdk.git",
     "directory": "javascript"
   },
   "homepage": "https://www.metrc.com/retailid/",
   "bugs": {
-    "url": "https://github.com/user/retailid-sdk/issues"
+    "url": "https://github.com/MetrcID/sdk/issues"
   },
   "publishConfig": {
     "access": "public"

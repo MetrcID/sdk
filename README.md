@@ -10,7 +10,7 @@ Use these SDKs to encode and decode RetailID labels in your applications.
 
 | Language | Package | Version | Install |
 |----------|---------|---------|---------|
-| [JavaScript](./javascript/) | `@metrc/retailid` | 0.10.0 | `npm install @metrc/retailid` |
+| [JavaScript](./javascript/) | `@metrc/retailid` | 0.11.0 | `npm install @metrc/retailid` |
 | [Python](./python/) | `retailid` | 0.10.0 | `pip install retailid` |
 | [Java](./java/) | `retailid-sdk` | 1.0.0 | Maven (see below) |
 
@@ -144,6 +144,26 @@ See the individual SDK READMEs for complete API documentation:
 - [JavaScript SDK](./javascript/README.md)
 - [Python SDK](./python/README.md)
 - [Java SDK](./java/README.md)
+
+## Releasing
+
+A release is a `release/v<version>` branch, usually cut from `main`. When a release can't wait for
+review, the branch may lead `main`; merge it back through a pull request afterwards. On each push to
+a release branch, each SDK's workflow runs its tests and then publishes that SDK. A version can be
+published only once, so a fix pushed to the branch must bump the version; without a bump the publish
+fails.
+
+| SDK | Registry | Published by |
+|---|---|---|
+| JavaScript | npm `@metrc/retailid` (trusted publishing) | `.github/workflows/javascript.yml` |
+| Python | none yet | not published |
+| Java | none yet | not published |
+| Dart | none yet | not published |
+
+Every push to a release branch should release every configured SDK. Python, Java and Dart publish
+nothing until their package names and registry credentials are settled; add each one as it is
+configured, with a workflow that follows `javascript.yml`: test, fail if the version is already
+published, then publish without stored secrets where the registry supports it.
 
 ## License
 

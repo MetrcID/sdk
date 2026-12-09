@@ -15,14 +15,17 @@ npm install @metrc/retailid
 ### CDN (Browser)
 
 ```html
-<!-- Latest version -->
-<script src="https://cdn.1a4.com/qr/js/retailid.min.js"></script>
+<!-- Latest 0.x version -->
+<script src="https://cdn.jsdelivr.net/npm/@metrc/retailid@0/dist/retailid.min.js"></script>
 
 <!-- Or pinned version -->
-<script src="https://cdn.1a4.com/qr/js/v0.10.0/retailid.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@metrc/retailid@0.11.0/dist/retailid.min.js"></script>
 ```
 
-The CDN script exposes a global `RetailId` object.
+The CDN script exposes a global `RetailId` object. It is served by [jsDelivr](https://www.jsdelivr.com/package/npm/@metrc/retailid)
+from the npm package, so every npm release is on the CDN. For production, pin a version and add an
+[`integrity`](https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity) hash
+(jsDelivr's package page generates the tag).
 
 ---
 

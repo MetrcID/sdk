@@ -3,15 +3,19 @@
 #
 # test-vectors/** is included because the JavaScript tests read the shared QR
 # fixture: a change to the fixture alone must still run them.
+#
+# A push to a release/** branch also publishes javascript/package.json's
+# version to npm once the tests pass (it fails if npm already has it), via
+# npm trusted publishing (OIDC, no token). The trusted publisher on npmjs.com
+# names this file: renaming it breaks publishing.
+#
+# Pushes are not path-filtered: a new release branch cut from main changes no
+# files, and it must still run and publish.
 name: JavaScript
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'javascript/**'
-      - 'test-vectors/**'
-      - '.github/workflows/javascript.yml'
+    branches: [main, 'release/**']
   pull_request:
     paths:
       - 'javascript/**'
@@ -24,7 +28,8 @@ permissions:
 
 concurrency:
   group: javascript-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a release run part-way through publishing.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/release/') }}
 
 jobs:
   test:
@@ -64,3 +69,42 @@ jobs:
 
       - name: Verify packed package (tarball contents, exports, types)
         run: npm run verify:package
+
+  publish:
+    name: Publish to npm
+    needs: test
+    if: startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: javascript
+    steps:
+      - uses: actions/checkout@v4
+
+      # Node 24 ships npm 11, which trusted publishing requires (>= 11.5.1).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+
+      # Every push to a release branch publishes. A fix pushed without a version
+      # bump fails here: bump the version to ship it.
+      - name: Version not yet on npm
+        run: |
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
+            echo "::error::$name@$version is already on npm. Bump javascript/package.json to publish this push."
+            exit 1
+          fi
+
+      - name: Install (lockfile)
+        run: npm ci --no-audit --no-fund
+
+      # prepublishOnly type-checks, builds and tests again before uploading.
+      - name: Publish
+        run: npm publish
