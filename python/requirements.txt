@@ -1,0 +1,3 @@
+# retailid has no runtime dependencies: QR encode/decode and the Retail ID API
+# client use only the Python standard library.
+# Development tools: pip install -e ".[dev]"
